@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -160,6 +161,16 @@ SETTING_FIELDS = {
     CONF_WINTER_SOLAR_FACTOR,
 }
 ALLOWED_FIELDS = set(ENTITY_FIELDS) | set(ENTITY_LIST_FIELDS) | SETTING_FIELDS
+
+
+def configuration_snapshot(config: dict[str, Any]) -> dict[str, Any]:
+    """Publish the running configuration, excluding unrelated entry data."""
+    return {
+        "version": 1,
+        "values": {key: deepcopy(value) for key, value in config.items() if key in ALLOWED_FIELDS},
+    }
+
+
 BOOLEAN_FIELDS = {
     CONF_HOUSE_LOAD_IS_GRID_POWER,
     CONF_CAPACITY_TARIFF_ENABLED,

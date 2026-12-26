@@ -21,6 +21,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GridShiftRuntime
+from .bridge import configuration_snapshot
 from .const import DOMAIN
 from .models import Decision
 
@@ -187,17 +188,20 @@ class GridShiftSensor(CoordinatorEntity, SensorEntity):
             return None
         data = self.coordinator.data
         return {
-            "bridge_version": "0.15.5",
+            "bridge_version": "0.15.6",
             "capabilities": [
                 "house_consumption_entity", "market_prices", "power_snapshot", "notifications",
                 "persistent_control", "climate_adjustment_policy", "climate_power_measurement",
                 "phase_fallback_charge", "climate_unchanged_reports", "climate_default_outdoor",
                 "climate_independent_phase_planning",
+                "applied_configuration", "future_load_price_reference",
             ],
+            "applied_configuration": configuration_snapshot(self.coordinator.config),
             "selected_slots": list(data.selected_slots),
             "current_price": data.current_price,
             "cheap_cutoff": data.cheap_cutoff,
             "expensive_reference": data.expensive_reference,
+            "profitable_demand_kwh": data.profitable_demand_kwh,
             "discharge_power_w": data.discharge_power_w,
             "stale_phase_entities": list(data.stale_phase_entities),
             "phase_fallback_charge_power_w": data.phase_fallback_charge_power_w,

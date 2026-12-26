@@ -89,6 +89,7 @@ class Decision:
     current_price: float | None = None
     cheap_cutoff: float | None = None
     expensive_reference: float | None = None
+    profitable_demand_kwh: float = 0.0
     phase_headroom_a: float | None = None
     phase_limit_w: int = 0
     phase_data_age_seconds: float | None = None

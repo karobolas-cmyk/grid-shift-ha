@@ -4,6 +4,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.gridshift_battery.bridge import (
+    configuration_snapshot,
     validate_climate_rules,
     validate_configuration,
 )
@@ -48,6 +49,28 @@ class States:
 
     def get(self, entity_id: str):
         return self.values.get(entity_id)
+
+
+def test_running_configuration_snapshot_is_bounded_and_detached() -> None:
+    config = {
+        "battery_capacity_kwh": 26,
+        "main_fuse_a": 25,
+        "round_trip_efficiency": .93,
+        "phase_fallback_charge_power_w": 3000,
+        "phase_current_entities": ["sensor.l1", "sensor.l2", "sensor.l3"],
+        "climate_rules": [{"entity_id": "climate.room", "baseline": 21}],
+        "access_token": "never-publish-this",
+    }
+    snapshot = configuration_snapshot(config)
+    assert snapshot["version"] == 1
+    assert "access_token" not in snapshot["values"]
+    assert snapshot["values"]["battery_capacity_kwh"] == 26
+    assert snapshot["values"]["main_fuse_a"] == 25
+    assert snapshot["values"]["phase_fallback_charge_power_w"] == 3000
+    snapshot["values"]["phase_current_entities"].clear()
+    snapshot["values"]["climate_rules"][0]["baseline"] = 37
+    assert len(config["phase_current_entities"]) == 3
+    assert config["climate_rules"][0]["baseline"] == 21
 
 
 def valid_configuration() -> dict:

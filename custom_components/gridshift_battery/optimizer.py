@@ -123,6 +123,24 @@ def _capacity_tariff_cost(
     return active, projected_kw, incremental_kw, fee, fee_per_kwh
 
 
+def _profitable_future_demand(
+    data: OptimizerInput, charge_slot: PriceSlot, effective_price: float,
+    demand: dict[PriceSlot, float],
+) -> tuple[float, float]:
+    """Value only later consumption that can repay this charge and its costs."""
+    minimum_gain = max(0.01, abs(charge_slot.price)) * data.min_savings_percent / 100
+    energy = 0.0
+    reference = charge_slot.price
+    for load_slot, load_kwh in demand.items():
+        if load_slot.start < charge_slot.end or load_kwh <= 0:
+            continue
+        reference = max(reference, load_slot.price)
+        gain = load_slot.price * data.round_trip_efficiency - data.cycle_cost - effective_price
+        if gain > 1e-9 and gain + 1e-9 >= minimum_gain:
+            energy += load_kwh
+    return energy, reference
+
+
 def _optimize_once(data: OptimizerInput) -> Decision:
     """Create a charge/idle decision for the active price slot.
 
@@ -243,15 +261,28 @@ def _optimize_once(data: OptimizerInput) -> Decision:
         adaptive_target = max(adaptive_target, data.min_soc_pct + 25.0)
     adaptive_target = min(data.max_target_soc_pct, adaptive_target)
 
+    demand = {
+        slot: (_forecast_for_slot(data, slot) / 1000 + reserve_kw) * _remaining_hours(data, slot)
+        for slot in future
+    }
+    profitable_demand_kwh, expensive_reference = _profitable_future_demand(
+        data, active, effective_prices[active], demand,
+    )
+    # A short price peak is only worth the energy it will actually consume.
+    # The SoC floor is retained, but a peak cannot justify filling the whole
+    # battery for lower-priced, unprofitable consumption afterwards.
+    if profitable_demand_kwh > 0.001:
+        adaptive_target = min(
+            adaptive_target,
+            data.min_soc_pct + profitable_demand_kwh * 100 / data.battery_capacity_kwh,
+        )
+
     battery_deficit_kwh = max(
         0.0, data.battery_capacity_kwh * (adaptive_target - data.soc_pct) / 100
     )
     grid_energy_needed_kwh = battery_deficit_kwh / max(0.01, data.round_trip_efficiency)
-    expensive_reference = _quantile(prices, data.expensive_quantile)
-    profitable_reference = expensive_reference * data.round_trip_efficiency - data.cycle_cost
     active_tariff = tariff_costs[active]
     active_effective_price = effective_prices[active]
-    minimum_gain = active.price * data.min_savings_percent / 100
 
     percentile = sum(price <= active.price for price in prices) / len(prices) * 100
 
@@ -259,6 +290,7 @@ def _optimize_once(data: OptimizerInput) -> Decision:
         "current_price": active.price,
         "cheap_cutoff": cheap_cutoff,
         "expensive_reference": expensive_reference,
+        "profitable_demand_kwh": round(profitable_demand_kwh, 3),
         "phase_headroom_a": headroom,
         "phase_limit_w": phase_limit_w,
         "adaptive_target_soc_pct": round(adaptive_target, 1),
@@ -391,7 +423,7 @@ def _optimize_once(data: OptimizerInput) -> Decision:
             )
     if grid_energy_needed_kwh <= 0.01:
         return idle_or_hold("adaptive_target_reached")
-    if profitable_reference - active_effective_price < minimum_gain:
+    if profitable_demand_kwh <= 0.001:
         reason = (
             "capacity_tariff_peak_avoided"
             if active_tariff[3] > 0
@@ -405,6 +437,7 @@ def _optimize_once(data: OptimizerInput) -> Decision:
     # gives deterministic plans when several hours have the same price.
     selected: list[tuple[PriceSlot, int]] = []
     remaining = grid_energy_needed_kwh
+    allocated_grid_kwh = 0.0
     reserve_deadline = next((slot.start for slot in later_expensive), None)
     charging_window = tuple(
         slot for slot in future
@@ -416,14 +449,27 @@ def _optimize_once(data: OptimizerInput) -> Decision:
         hours = _remaining_hours(data, slot)
         if data.plan_overrides.get(slot.start.isoformat()) == "idle":
             continue
+        slot_demand, _ = _profitable_future_demand(data, slot, effective_prices[slot], demand)
+        if slot_demand <= 0.001:
+            continue
+        slot_target = min(
+            adaptive_target,
+            data.min_soc_pct + slot_demand * 100 / data.battery_capacity_kwh,
+        )
+        slot_budget = max(
+            0.0, data.battery_capacity_kwh * (slot_target - data.soc_pct) / 100,
+        ) / max(0.01, data.round_trip_efficiency)
         # A nominal 10 kW inverter must not be booked at 10 kW when the limiting
         # phase currently only permits 2 kW. This is a conservative forecast;
         # actual phase measurements are rechecked before every physical write.
         slot_capacity = phase_limit_w * hours / 1000
-        energy = min(remaining, slot_capacity)
+        energy = min(remaining, slot_capacity, max(0.0, slot_budget - allocated_grid_kwh))
+        if energy <= 0.001:
+            continue
         power = int(energy * 1000 / max(hours, 0.001))
         selected.append((slot, power))
         remaining -= energy
+        allocated_grid_kwh += energy
 
     active_plan = next((power for slot, power in selected if slot == active), 0)
     selected_starts = tuple(slot.start.isoformat() for slot, _ in selected)
@@ -502,6 +548,7 @@ def optimize(data: OptimizerInput) -> Decision:
             "projected_soc_start_pct": round(before, 2),
             "projected_soc_end_pct": round(soc, 2),
             "price": slot.price, "manual": action_override is not None,
+            "profitable_demand_kwh": decision.profitable_demand_kwh,
             "forecast_house_w": forecast.house_w if forecast else 0,
             "forecast_ev_w": forecast.ev_w if forecast else 0,
             "forecast_solar_w": forecast.solar_w * solar_factor if forecast else 0,
@@ -555,6 +602,8 @@ def optimize(data: OptimizerInput) -> Decision:
         "min_savings_percent": round(data.min_savings_percent, 1),
         "cycle_cost_per_kwh": round(data.cycle_cost, 4),
         "expensive_reference": automatic.expensive_reference,
+        "price_reference_method": "future_load",
+        "profitable_demand_kwh": automatic.profitable_demand_kwh,
         "stored_usable_energy_kwh": round(
             data.battery_capacity_kwh * max(0, data.soc_pct - data.min_soc_pct) / 100, 3
         ),

@@ -519,3 +519,63 @@ def test_short_cheap_window_only_credits_energy_it_can_deliver() -> None:
     assert decision.plan["reserve_required_kwh"] == 5.8
 
 
+def low_price_night_scenario() -> OptimizerInput:
+    """Representative observed 9–14 ore night and 25–27 ore evening peaks."""
+    prices = [.10] * 8 + [.12] * 16 + [.09] * 4 + [.13] * 4
+    prices += [.16] * 16 + [.20] * 16 + [.26] * 12 + [.20] * 20
+    start = NOW.replace(minute=0)
+    slots = tuple(PriceSlot(
+        start + timedelta(minutes=i * 15), start + timedelta(minutes=(i + 1) * 15), price,
+    ) for i, price in enumerate(prices))
+    forecasts = tuple(EnergyForecast(slot.start, slot.end, 3000, 0, 0) for slot in slots)
+    return replace(scenario(prices=[.1, .2], soc=5.4), now=start, price_slots=slots,
+                   forecasts=forecasts, cycle_cost=.1, max_target_soc_pct=100)
+
+
+def test_cheap_night_can_charge_for_real_peaks_below_the_old_quantile_gate() -> None:
+    data = low_price_night_scenario()
+    decision = optimize(data)
+    assert decision.selected_slots
+    assert decision.plan["price_reference_method"] == "future_load"
+    assert decision.expensive_reference == .26
+    assert any(row["action"] == "charge" and row["price"] <= .10
+               for row in decision.plan["rows"])
+    assert all(row["charge_power_w"] <= data.max_charge_power_w
+               for row in decision.plan["rows"])
+
+
+def test_a_single_profitable_quarter_cannot_justify_a_full_battery() -> None:
+    data = low_price_night_scenario()
+    prices = [.10] * 32 + [.16] * 32 + [.27] + [.16] * 31
+    slots = tuple(replace(slot, price=price)
+                  for slot, price in zip(data.price_slots, prices, strict=True))
+    data = replace(data, soc_pct=15, price_slots=slots)
+    decision = optimize(data)
+    assert decision.selected_slots
+    charged = sum(row["grid_charge_energy_kwh"] for row in decision.plan["rows"])
+    assert charged * data.round_trip_efficiency <= .75 + .01
+    assert max(row["projected_soc_end_pct"] for row in decision.plan["rows"]) <= 22.6
+
+
+def test_high_prices_without_future_consumption_cannot_justify_charging() -> None:
+    data = low_price_night_scenario()
+    data = replace(data, forecasts=tuple(replace(row, house_w=0) for row in data.forecasts))
+    assert not optimize(data).selected_slots
+
+
+def test_flat_low_prices_do_not_cause_loss_making_cycles() -> None:
+    data = low_price_night_scenario()
+    data = replace(data, price_slots=tuple(replace(slot, price=.10) for slot in data.price_slots))
+    assert not optimize(data).selected_slots
+
+
+def test_cheap_night_manual_off_and_phase_limits_still_apply() -> None:
+    data = low_price_night_scenario()
+    off = {slot.start.isoformat(): "idle" for slot in data.price_slots if slot.price <= .13}
+    assert not optimize(replace(data, plan_overrides=off)).selected_slots
+    blocked = optimize(replace(data, phase_currents_a=(19.5, 5, 5)))
+    assert blocked.action == "blocked"
+    assert blocked.charge_power_w == 0
+    assert not blocked.selected_slots
+
+

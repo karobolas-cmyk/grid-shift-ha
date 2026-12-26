@@ -2,6 +2,19 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## 0.15.6 - 2026-12-26
+
+- Compare grid charging with actual later forecast consumption, including its
+  price, round-trip losses, minimum saving, cycling cost and demand tariff.
+  Cheap nights can now supply profitable evening peaks even when the horizon's
+  price quantile is too low to represent those peaks.
+- Limit the purchased energy to profitable future demand. A short expensive
+  interval cannot justify a full battery for unprofitable consumption.
+- Publish the running configuration on the action sensor so Effy can verify
+  capacity, fuse limits, efficiency, thermostat rules and other settings after
+  the integration reloads. A surviving switch is not proof of an applied change.
+- Retain phase limits, manual Off overrides, SoC ceilings and export opt-in.
+
 ## 0.15.5 - 2026-11-26
 
 - Keep thermostat price planning active when stale phase readings stop battery
